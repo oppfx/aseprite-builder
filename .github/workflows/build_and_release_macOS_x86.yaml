@@ -26,11 +26,57 @@ jobs:
     steps:
       - name: Fetch Aseprite release link
         id: aseprite-link
-        uses: a1393323447/fetch-release@main
-        with:
-            group: aseprite
-            repo: aseprite
-            match: Aseprite-.*?-Source.zip
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          import re
+          import time
+          import urllib.error
+          import urllib.request
+
+          api_url = "https://api.github.com/repos/aseprite/aseprite/releases/latest"
+          pattern = re.compile(r"Aseprite-.*?-Source\.zip")
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "aseprite-builder",
+          }
+          token = os.environ.get("GH_TOKEN", "").strip()
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+
+          last_error = None
+          for attempt in range(1, 6):
+              req = urllib.request.Request(api_url, headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      release = json.loads(resp.read().decode("utf-8"))
+                  break
+              except urllib.error.HTTPError as err:
+                  body = err.read().decode("utf-8", errors="replace")
+                  last_error = f"HTTP {err.code}: {body}"
+                  print(f"Attempt {attempt} failed: {last_error}", flush=True)
+              except Exception as err:
+                  last_error = str(err)
+                  print(f"Attempt {attempt} failed: {last_error}", flush=True)
+              time.sleep(5)
+          else:
+              raise SystemExit(f"Failed to get release info after 5 retries: {last_error}")
+
+          tag = release.get("tag_name", "")
+          for asset in release.get("assets", []):
+              name = asset.get("name", "")
+              if pattern.search(name):
+                  link = asset["browser_download_url"]
+                  print(f"Found matched release({tag}) download link: {link}")
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                      print(f"download-link={link}", file=output)
+                      print(f"release-tag={tag}", file=output)
+                  break
+          else:
+              raise SystemExit(f"No matching release asset found for {tag}")
 
   create-release:
     name: Create Release
